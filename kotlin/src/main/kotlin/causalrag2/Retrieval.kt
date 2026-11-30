@@ -137,6 +137,7 @@ internal fun chooseSeeds(
     embedder: EmbeddingModel,
     vectors: Map<String, DoubleArray>,
     seeds: SeedOptions,
+    expansion: ExpansionOptions = ExpansionOptions(),
 ): Seeds {
     val queryVector = embedder.encode(query)
     val normalized = normalize(query)
@@ -252,9 +253,10 @@ internal fun chooseSeeds(
             val lexical = overlap(edgeQuery, filteredWords("$titleA $titleB ${edge.description}", seeds.edgeMinTokenLength))
             edgeAlpha * (combined(edge.source) + combined(edge.target)) / 2 + (1 - edgeAlpha) * lexical
         }
+    val eligible = graph.edges.filter(expansion::allows).groupBy(Edge::baseId)
     val edgeSeeds =
         edgeScores.entries
-            .filter { it.value >= seeds.edgeMinScore }
+            .filter { it.value >= seeds.edgeMinScore && it.key in eligible }
             .sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key })
             .take(seeds.edgeTopK.coerceAtLeast(0))
             .map { it.key }

@@ -16,6 +16,9 @@ class OpenAiLanguageModelTest {
         val requests = LinkedBlockingQueue<Pair<String, ObjectNode>>()
         val responsesAvailable = AtomicBoolean(true)
         val refusal = AtomicBoolean(false)
+        val failureStatus =
+            java.util.concurrent.atomic
+                .AtomicInteger(404)
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/v1/") { exchange ->
             exchange.use {
@@ -57,7 +60,7 @@ class OpenAiLanguageModelTest {
                         }
                     }.toByteArray()
                 exchange.responseHeaders.set("Content-Type", "application/json")
-                exchange.sendResponseHeaders(if (available) 200 else 404, response.size.toLong())
+                exchange.sendResponseHeaders(if (available) 200 else failureStatus.get(), response.size.toLong())
                 exchange.responseBody.write(response)
             }
         }
@@ -93,6 +96,11 @@ class OpenAiLanguageModelTest {
                     .map { it.string("role") }
                     .toList(),
             )
+
+            failureStatus.set(500)
+            kotlin.test.assertFails { model.complete(request) }
+            assertEquals("/v1/responses", requests.remove().first)
+            assertTrue(requests.isEmpty())
 
             assertEquals("chat result", model.complete(CompletionRequest("Extract", temperature = 1.0)).text)
             val (indexPath, extraction) = requests.remove()

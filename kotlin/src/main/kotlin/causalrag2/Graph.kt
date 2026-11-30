@@ -2,6 +2,7 @@ package causalrag2
 
 import tools.jackson.databind.node.ObjectNode
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.sql.DriverManager
@@ -28,13 +29,16 @@ data class Edge(
     internal val baseId: String get() = id.removeSuffix(":up").removeSuffix(":rev")
 }
 
-data class GraphData(
-    val nodes: List<Node>,
-    val edges: List<Edge>,
-    val textUnits: Map<String, String>,
+class GraphData(
+    nodes: List<Node>,
+    edges: List<Edge>,
+    textUnits: Map<String, String>,
 ) {
-    val nodeIndex = nodes.associateBy(Node::key)
-    val adjacency = edges.groupBy(Edge::source)
+    val nodes = java.util.List.copyOf(nodes.map { it.copy(textUnitIds = java.util.List.copyOf(it.textUnitIds)) })
+    val edges = java.util.List.copyOf(edges.map { it.copy(textUnitIds = java.util.List.copyOf(it.textUnitIds)) })
+    val textUnits: Map<String, String> = java.util.Collections.unmodifiableMap(LinkedHashMap(textUnits))
+    val nodeIndex = java.util.Collections.unmodifiableMap(this.nodes.associateBy(Node::key))
+    val adjacency = java.util.Collections.unmodifiableMap(this.edges.groupBy(Edge::source).mapValues { java.util.List.copyOf(it.value) })
 }
 
 internal data class Entity(
@@ -80,7 +84,41 @@ private fun readTables(output: Path): Map<String, List<ObjectNode>> =
         }
     }
 
+private const val GRAPH_LOCK = ".causalrag2.lock"
+private val graphIoMonitor = Any()
+
+private fun <T> withGraphLock(
+    root: Path,
+    readOnly: Boolean = false,
+    action: () -> T,
+): T =
+    synchronized(graphIoMonitor) {
+        val options =
+            if (readOnly) {
+                arrayOf(java.nio.file.StandardOpenOption.READ)
+            } else {
+                arrayOf(java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE)
+            }
+        java.nio.channels.FileChannel.open(root.resolve(GRAPH_LOCK), *options).use { channel ->
+            channel.lock(0, Long.MAX_VALUE, readOnly).use { action() }
+        }
+    }
+
 fun loadGraph(graphRoot: Path): GraphData {
+    val lockRoot =
+        if (graphRoot.fileName?.toString() in setOf("output", "output_causal")) {
+            graphRoot.toAbsolutePath().parent
+        } else {
+            graphRoot
+        }
+    return if (lockRoot != null && Files.isRegularFile(lockRoot.resolve(GRAPH_LOCK))) {
+        withGraphLock(lockRoot, readOnly = true) { loadGraphSnapshot(graphRoot) }
+    } else {
+        loadGraphSnapshot(graphRoot)
+    }
+}
+
+private fun loadGraphSnapshot(graphRoot: Path): GraphData {
     val output =
         listOf(graphRoot.resolve("output_causal"), graphRoot.resolve("output"), graphRoot)
             .firstOrNull { Files.isRegularFile(it.resolve("communities.parquet")) }
@@ -218,17 +256,54 @@ internal fun writeTables(
                 },
             )
         }
-        val base = Files.createDirectories(root.resolve("output"))
-        val causal = Files.createDirectories(root.resolve("output_causal"))
+        val names = listOf("output", "output_causal")
+        val base = Files.createDirectory(staging.resolve("output"))
+        val causal = Files.createDirectory(staging.resolve("output_causal"))
         Files.list(staging).use { files ->
-            files.forEach { file ->
-                if (file.fileName.toString() != "community_causal.parquet") {
-                    Files.copy(file, base.resolve(file.fileName), StandardCopyOption.REPLACE_EXISTING)
+            files.filter { Files.isRegularFile(it) }.forEach { file ->
+                if (file.fileName.toString() != "community_causal.parquet") Files.copy(file, base.resolve(file.fileName))
+                Files.move(file, causal.resolve(file.fileName))
+            }
+        }
+        withGraphLock(root) {
+            val backups = mutableListOf<Pair<Path, Path>>()
+            val published = mutableListOf<Pair<Path, Path>>()
+            try {
+                for (name in names) {
+                    val target = root.resolve(name)
+                    val previous = staging.resolve("previous-$name")
+                    if (Files.exists(target, NOFOLLOW_LINKS)) {
+                        Files.move(target, previous, StandardCopyOption.ATOMIC_MOVE)
+                        backups.add(previous to target)
+                    }
+                    val next = staging.resolve(name)
+                    Files.move(next, target, StandardCopyOption.ATOMIC_MOVE)
+                    published.add(target to next)
                 }
-                Files.move(file, causal.resolve(file.fileName), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (e: Exception) {
+                for ((from, to) in published.asReversed() + backups.asReversed()) {
+                    try {
+                        Files.move(from, to, StandardCopyOption.ATOMIC_MOVE)
+                    } catch (rollbackError: Exception) {
+                        e.addSuppressed(rollbackError)
+                    }
+                }
+                throw e
+            }
+            backups.forEach { (path, _) ->
+                try {
+                    Files.walk(path).use { files -> files.sorted(Comparator.reverseOrder()).forEach(Files::delete) }
+                } catch (_: java.io.IOException) {
+                    // A published graph remains usable even if backup cleanup fails.
+                } catch (_: java.io.UncheckedIOException) {
+                    // Directory traversal can fail while the stream is consumed.
+                }
             }
         }
     } finally {
-        staging.toFile().deleteRecursively()
+        // Preserve old generations if recovery itself failed.
+        if (listOf("output", "output_causal").none { Files.exists(staging.resolve("previous-$it"), NOFOLLOW_LINKS) }) {
+            staging.toFile().deleteRecursively()
+        }
     }
 }

@@ -21,7 +21,7 @@ cd kotlin
 ./gradlew installDist
 
 cli=./build/install/causalrag2/bin/causalrag2
-"$cli" index ../data/holisqa/computer_science/articles.jsonl ../runs/kotlin-graph
+"$cli" index ../data/holisqa/computer_science/all_abstracts.txt ../runs/kotlin-graph
 "$cli" query ../runs/kotlin-graph "What evidence do the articles give about model performance?"
 ```
 

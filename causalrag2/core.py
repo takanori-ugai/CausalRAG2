@@ -669,7 +669,7 @@ def _resolve_short_ids(ids: Iterable[str], mapping: Dict[str, ContextItem], max_
         candidates: List[str] = []
         if key:
             candidates.append(key)
-        candidates.extend(re.findall(r"[CNTE]\d+", key))
+        candidates.extend(re.findall(r"(?<!\w)[CNTE][0-9]+(?!\w)", key))
         picked = None
         for candidate in candidates:
             if candidate in mapping:
@@ -1508,9 +1508,14 @@ def run_single(
         seed_edge_lexical_alpha,
         seed_edge_min_token_len,
     )
+    eligible_seed_edges = {
+        _edge_base_id(edge.edge_id)
+        for edge in graph.edges
+        if _edge_allowed(edge, enable_causal, enable_upward, enable_downward)
+    }
     seed_edge_ids, seed_edge_keys = _select_seed_edges(
         edge_scores_all,
-        base_to_edge_all,
+        {key: edge for key, edge in base_to_edge_all.items() if key in eligible_seed_edges},
         seed_edge_top_k,
         seed_edge_min_score,
     )
@@ -1696,6 +1701,11 @@ def run_single(
     causal_items = _prioritize_items(causal_items)
     _assign_short_ids(causal_items)
     protected_ids = {item.short_id for item in causal_items if item.original_id in set(community_seed_keys)}
+    relation_keywords = _relation_keywords(question) if force_relation_text_unit else []
+    if relation_keywords:
+        relation_item = _pick_relation_text_unit(causal_text_items, relation_keywords)
+        if relation_item is not None:
+            protected_ids.add(relation_item.short_id)
 
     def _build_prompt_for_items(items: List[ContextItem]) -> str:
         context_table = _build_context_table(items)
@@ -1772,7 +1782,6 @@ def run_single(
         if causal_precise_max_items and causal_precise_max_items > 0:
             precise_items = precise_items[: causal_precise_max_items]
     if force_relation_text_unit:
-        relation_keywords = _relation_keywords(question)
         has_text_unit = any(item.item_type == "text_unit" for item in precise_items)
         if relation_keywords and not has_text_unit:
             candidate = _pick_relation_text_unit(
