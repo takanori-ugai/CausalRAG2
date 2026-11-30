@@ -1,7 +1,6 @@
 package causalrag2
 
-import com.google.gson.JsonObject
-import com.google.gson.JsonParser
+import tools.jackson.databind.node.ObjectNode
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -29,13 +28,30 @@ data class Edge(
     internal val baseId: String get() = id.removeSuffix(":up").removeSuffix(":rev")
 }
 
-data class GraphData(val nodes: List<Node>, val edges: List<Edge>, val textUnits: Map<String, String>) {
+data class GraphData(
+    val nodes: List<Node>,
+    val edges: List<Edge>,
+    val textUnits: Map<String, String>,
+) {
     val nodeIndex = nodes.associateBy(Node::key)
     val adjacency = edges.groupBy(Edge::source)
 }
 
-internal data class Entity(val id: String, val title: String, val description: String, val units: List<String>)
-internal data class Relationship(val id: String, val source: String, val target: String, val description: String, val unit: String)
+internal data class Entity(
+    val id: String,
+    val title: String,
+    val description: String,
+    val units: List<String>,
+)
+
+internal data class Relationship(
+    val id: String,
+    val source: String,
+    val target: String,
+    val description: String,
+    val unit: String,
+)
+
 internal data class Community(
     val id: Int,
     var level: Int,
@@ -46,51 +62,52 @@ internal data class Community(
     var summary: String = "",
 )
 
-internal fun JsonObject.strings(key: String): List<String> = get(key)?.let { value ->
-    when {
-        value.isJsonArray -> value.asJsonArray.filter { it.isJsonPrimitive }.map { it.asString }
-        value.isJsonPrimitive -> listOf(value.asString)
-        else -> emptyList()
-    }
-}.orEmpty()
-
 private fun sqlPath(path: Path) = "'${path.toAbsolutePath().toString().replace("'", "''")}'"
 
-private fun readTables(output: Path): Map<String, List<JsonObject>> =
+private fun readTables(output: Path): Map<String, List<ObjectNode>> =
     DriverManager.getConnection("jdbc:duckdb:").use { connection ->
         val names = listOf("entities", "relationships", "text_units", "communities", "community_reports")
         val tables = names + listOf("community_causal").filter { Files.exists(output.resolve("$it.parquet")) }
         tables.associateWith { name ->
             connection.createStatement().use { statement ->
-                statement.executeQuery("SELECT to_json(row_data) FROM read_parquet(${sqlPath(output.resolve("$name.parquet"))}) row_data").use { rows ->
-                    buildList { while (rows.next()) add(JsonParser.parseString(rows.getString(1)).asJsonObject) }
-                }
+                statement
+                    .executeQuery(
+                        "SELECT to_json(row_data) FROM read_parquet(${sqlPath(output.resolve("$name.parquet"))}) row_data",
+                    ).use { rows ->
+                        buildList { while (rows.next()) add(json.readTree(rows.getString(1)) as ObjectNode) }
+                    }
             }
         }
     }
 
 fun loadGraph(graphRoot: Path): GraphData {
-    val output = listOf(graphRoot.resolve("output_causal"), graphRoot.resolve("output"), graphRoot)
-        .firstOrNull { Files.isRegularFile(it.resolve("communities.parquet")) }
-        ?: error("No graph artifacts found under $graphRoot")
+    val output =
+        listOf(graphRoot.resolve("output_causal"), graphRoot.resolve("output"), graphRoot)
+            .firstOrNull { Files.isRegularFile(it.resolve("communities.parquet")) }
+            ?: error("No graph artifacts found under $graphRoot")
     val tables = readTables(output)
     val communities = tables.getValue("communities")
     val reports = tables.getValue("community_reports").associateBy { it.string("community") }
     val entities = tables.getValue("entities")
-    val nodes = communities.map { row ->
-        val id = row.string("community")
-        val report = reports[id]
-        Node(
-            "C:$id", report?.string("title").orEmpty().ifBlank { row.string("title").ifBlank { "Community $id" } },
-            report?.string("summary").orEmpty().ifBlank { report?.string("full_content").orEmpty() },
-            row.string("level").toIntOrNull(), row.strings("text_unit_ids"),
-        )
-    } + entities.map { row ->
-        Node("E:${row.string("id")}", row.string("title"), row.string("description"), textUnitIds = row.strings("text_unit_ids"))
-    }
+    val nodes =
+        communities.map { row ->
+            val id = row.string("community")
+            val report = reports[id]
+            Node(
+                "C:$id",
+                report?.string("title").orEmpty().ifBlank { row.string("title").ifBlank { "Community $id" } },
+                report?.string("summary").orEmpty().ifBlank { report?.string("full_content").orEmpty() },
+                row.string("level").toIntOrNull(),
+                row.strings("text_unit_ids"),
+            )
+        } +
+            entities.map { row ->
+                Node("E:${row.string("id")}", row.string("title"), row.string("description"), textUnitIds = row.strings("text_unit_ids"))
+            }
     val keys = nodes.mapTo(hashSetOf(), Node::key)
     val titles = nodes.filter { it.type == "entity" && it.title.isNotEmpty() }.associate { it.title.trim().lowercase() to it.key }
     val edges = mutableListOf<Edge>()
+
     fun add(edge: Edge) {
         if (edge.source in keys && edge.target in keys) edges.add(edge)
     }
@@ -122,7 +139,8 @@ fun loadGraph(graphRoot: Path): GraphData {
     for (row in tables.getValue("relationships")) {
         val source = titles[row.string("source").trim().lowercase()] ?: continue
         val target = titles[row.string("target").trim().lowercase()] ?: continue
-        val edge = Edge("rel:${row.string("id")}", source, target, "relationship", row.string("description"), "both", row.strings("text_unit_ids"))
+        val edge =
+            Edge("rel:${row.string("id")}", source, target, "relationship", row.string("description"), "both", row.strings("text_unit_ids"))
         add(edge)
         add(edge.copy(id = "${edge.id}:rev", source = target, target = source))
     }
@@ -141,13 +159,23 @@ internal fun writeTables(
     val staging = Files.createTempDirectory(root, ".parquet-")
     try {
         DriverManager.getConnection("jdbc:duckdb:").use { connection ->
-            fun table(name: String, columns: List<Pair<String, String>>, rows: Iterable<List<Any>>) {
-                connection.createStatement().use { it.execute("CREATE TABLE $name (${columns.joinToString { (key, type) -> "$key $type" }})") }
+            fun table(
+                name: String,
+                columns: List<Pair<String, String>>,
+                rows: Iterable<List<Any>>,
+            ) {
+                connection.createStatement().use {
+                    it.execute(
+                        "CREATE TABLE $name (${columns.joinToString { (key, type) ->
+                            "$key $type"
+                        }})",
+                    )
+                }
                 val placeholders = columns.joinToString { (_, type) -> if (type.endsWith("[]")) "CAST(?::JSON AS $type)" else "?" }
                 connection.prepareStatement("INSERT INTO $name VALUES ($placeholders)").use { statement ->
                     for (row in rows) {
                         row.forEachIndexed { index, value ->
-                            statement.setObject(index + 1, if (value is Collection<*>) gson.toJson(value) else value)
+                            statement.setObject(index + 1, if (value is Collection<*>) json.writeValueAsString(value) else value)
                         }
                         statement.addBatch()
                     }
@@ -162,17 +190,33 @@ internal fun writeTables(
             val id = "id" to "VARCHAR"
             val title = "title" to "VARCHAR"
             val community = "community" to "BIGINT"
-            val communityColumns = listOf(community, "level" to "BIGINT", title, "children" to "BIGINT[]", "entity_ids" to "VARCHAR[]", unitIds)
+            val communityColumns =
+                listOf(community, "level" to "BIGINT", title, "children" to "BIGINT[]", "entity_ids" to "VARCHAR[]", unitIds)
             table("entities", listOf(id, title, description, unitIds), entities.map { listOf(it.id, it.title, it.description, it.units) })
-            table("relationships", listOf(id, "source" to "VARCHAR", "target" to "VARCHAR", description, unitIds),
-                relationships.map { listOf(it.id, it.source, it.target, it.description, listOf(it.unit)) })
+            table(
+                "relationships",
+                listOf(id, "source" to "VARCHAR", "target" to "VARCHAR", description, unitIds),
+                relationships.map { listOf(it.id, it.source, it.target, it.description, listOf(it.unit)) },
+            )
             table("text_units", listOf(id, "text" to "VARCHAR"), units.map { (key, text) -> listOf(key, text) })
-            table("communities", communityColumns, communities.map { listOf(it.id, it.level, it.title, it.children, it.entities, it.units) })
-            table("community_reports", listOf(community, title, "summary" to "VARCHAR"), communities.map { listOf(it.id, it.title, it.summary) })
-            table("community_causal", communityColumns + ("causal_children" to "BIGINT[]"), communities.map {
-                val causal = gates[it.id].orEmpty().sorted()
-                listOf(it.id, it.level, it.title, (it.children + causal).distinct(), it.entities, it.units, causal)
-            })
+            table(
+                "communities",
+                communityColumns,
+                communities.map { listOf(it.id, it.level, it.title, it.children, it.entities, it.units) },
+            )
+            table(
+                "community_reports",
+                listOf(community, title, "summary" to "VARCHAR"),
+                communities.map { listOf(it.id, it.title, it.summary) },
+            )
+            table(
+                "community_causal",
+                communityColumns + ("causal_children" to "BIGINT[]"),
+                communities.map {
+                    val causal = gates[it.id].orEmpty().sorted()
+                    listOf(it.id, it.level, it.title, (it.children + causal).distinct(), it.entities, it.units, causal)
+                },
+            )
         }
         val base = Files.createDirectories(root.resolve("output"))
         val causal = Files.createDirectories(root.resolve("output_causal"))

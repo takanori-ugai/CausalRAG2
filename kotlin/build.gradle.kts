@@ -1,5 +1,6 @@
 plugins {
     kotlin("jvm") version "2.4.21"
+    id("org.jlleitschuh.gradle.ktlint") version "14.2.0"
     application
 }
 
@@ -9,7 +10,7 @@ version = "0.1.0"
 repositories { mavenCentral() }
 
 dependencies {
-    implementation("com.google.code.gson:gson:2.13.1")
+    implementation("tools.jackson.module:jackson-module-kotlin:3.3.0")
     implementation("com.knuddels:jtokkit:1.1.0")
     implementation("dev.langchain4j:langchain4j-open-ai:1.23.0")
     implementation("dev.langchain4j:langchain4j-embeddings-all-minilm-l6-v2:1.23.0-beta33")
@@ -21,3 +22,7 @@ dependencies {
 
 kotlin { jvmToolchain(21) }
 application { mainClass.set("causalrag2.CliKt") }
+
+ktlint {
+    version.set("1.8.0")
+}

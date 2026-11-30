@@ -1,11 +1,11 @@
 package causalrag2
 
-import com.google.gson.JsonParser
 import dev.langchain4j.data.embedding.Embedding
 import dev.langchain4j.data.segment.TextSegment
 import dev.langchain4j.model.embedding.onnx.AbstractInProcessEmbeddingModel
 import dev.langchain4j.model.embedding.onnx.OnnxBertBiEncoder
 import dev.langchain4j.model.embedding.onnx.PoolingMode
+import tools.jackson.databind.node.ObjectNode
 import java.math.BigInteger
 import java.security.MessageDigest
 import java.text.Normalizer
@@ -14,6 +14,7 @@ import kotlin.math.sqrt
 
 fun interface EmbeddingModel {
     fun encode(text: String): DoubleArray
+
     fun encodeAll(texts: List<String>): List<DoubleArray> = texts.map(::encode)
 }
 
@@ -28,22 +29,25 @@ object MiniLmEmbedding : EmbeddingModel {
 
         init {
             val resources = MiniLmEmbedding::class.java.classLoader
-            val tokenizer = checkNotNull(resources.getResourceAsStream("all-minilm-l6-v2-tokenizer.json"))
-                .bufferedReader().use { JsonParser.parseReader(it).asJsonObject }
+            val tokenizer =
+                checkNotNull(resources.getResourceAsStream("all-minilm-l6-v2-tokenizer.json"))
+                    .bufferedReader()
+                    .use { json.readTree(it) as ObjectNode }
             // Match sentence-transformers' total sequence length, including [CLS] and [SEP].
-            tokenizer.getAsJsonObject("truncation").addProperty("max_length", MAX_SEQUENCE_LENGTH)
+            (tokenizer.get("truncation") as ObjectNode).put("max_length", MAX_SEQUENCE_LENGTH)
             val weights = checkNotNull(resources.getResourceAsStream("all-minilm-l6-v2.onnx"))
-            encoder = weights.use {
-                OnnxBertBiEncoder(it, tokenizer.toString().byteInputStream(), PoolingMode.MEAN)
-            }
+            encoder =
+                weights.use {
+                    OnnxBertBiEncoder(it, tokenizer.toString().byteInputStream(), PoolingMode.MEAN)
+                }
         }
 
         override fun model(): OnnxBertBiEncoder = encoder
+
         override fun knownDimension(): Int = DIMENSION
     }
 
-    override fun encode(text: String): DoubleArray =
-        if (text.isBlank()) DoubleArray(DIMENSION) else model.embed(text).content().toDoubles()
+    override fun encode(text: String): DoubleArray = if (text.isBlank()) DoubleArray(DIMENSION) else model.embed(text).content().toDoubles()
 
     override fun encodeAll(texts: List<String>): List<DoubleArray> {
         val segments = texts.filter(String::isNotBlank).map(TextSegment::from)
@@ -58,8 +62,12 @@ object MiniLmEmbedding : EmbeddingModel {
     }
 }
 
-class HashingEmbedding(private val dimension: Int = 384) : EmbeddingModel {
-    init { require(dimension > 0) }
+class HashingEmbedding(
+    private val dimension: Int = 384,
+) : EmbeddingModel {
+    init {
+        require(dimension > 0)
+    }
 
     override fun encode(text: String): DoubleArray {
         val digest = MessageDigest.getInstance("MD5")
@@ -73,7 +81,10 @@ class HashingEmbedding(private val dimension: Int = 384) : EmbeddingModel {
     }
 }
 
-internal fun cosine(a: DoubleArray, b: DoubleArray): Double {
+internal fun cosine(
+    a: DoubleArray,
+    b: DoubleArray,
+): Double {
     require(a.size == b.size) { "Embedding vectors have inconsistent dimensions" }
     var dot = 0.0
     var left = 0.0
@@ -87,23 +98,30 @@ internal fun cosine(a: DoubleArray, b: DoubleArray): Double {
 }
 
 private val wordPattern = Regex("[a-z0-9]+")
+
 internal fun words(text: String): List<String> = wordPattern.findAll(text).map { it.value }.toList()
-internal fun normalize(text: String): String =
-    Normalizer.normalize(text, Normalizer.Form.NFKD).filter { it.code < 128 }.lowercase()
+
+internal fun normalize(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFKD).filter { it.code < 128 }.lowercase()
 
 /** Sparse equivalent of the indexer's lightweight TF-IDF fallback. */
 internal fun tfIdfSimilarity(titles: List<String>): (Int, Int) -> Double {
     val stopWords = setOf("the", "a", "an", "is", "are", "of", "to", "in")
-    val counts = titles.map { title ->
-        title.lowercase().split(Regex("""(?U)\s+""")).filter { it.isNotBlank() && it !in stopWords }
-            .groupingBy { it }.eachCount()
-    }
+    val counts =
+        titles.map { title ->
+            title
+                .lowercase()
+                .split(Regex("""(?U)\s+"""))
+                .filter { it.isNotBlank() && it !in stopWords }
+                .groupingBy { it }
+                .eachCount()
+        }
     val frequencies = counts.flatMap { it.keys }.groupingBy { it }.eachCount()
     val idf = frequencies.mapValues { (_, count) -> ln((titles.size + 1.0) / (count + 1.0)) + 1.0 }
-    val vectors = counts.map { countsByToken ->
-        val weights = countsByToken.mapValues { (token, count) -> count * idf.getValue(token) }
-        val norm = sqrt(weights.values.sumOf { it * it })
-        weights.mapValues { (_, weight) -> weight / norm }
-    }
+    val vectors =
+        counts.map { countsByToken ->
+            val weights = countsByToken.mapValues { (token, count) -> count * idf.getValue(token) }
+            val norm = sqrt(weights.values.sumOf { it * it })
+            weights.mapValues { (_, weight) -> weight / norm }
+        }
     return { i, j -> vectors[i].entries.sumOf { (token, weight) -> weight * vectors[j].getOrDefault(token, 0.0) } }
 }
