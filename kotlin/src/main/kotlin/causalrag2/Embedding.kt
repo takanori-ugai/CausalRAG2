@@ -86,13 +86,18 @@ internal fun cosine(
     b: DoubleArray,
 ): Double {
     require(a.size == b.size) { "Embedding vectors have inconsistent dimensions" }
+    val scaleA = a.maxOfOrNull { kotlin.math.abs(it) } ?: 0.0
+    val scaleB = b.maxOfOrNull { kotlin.math.abs(it) } ?: 0.0
+    if (scaleA == 0.0 || scaleB == 0.0) return 0.0
     var dot = 0.0
     var left = 0.0
     var right = 0.0
     for (i in a.indices) {
-        dot += a[i] * b[i]
-        left += a[i] * a[i]
-        right += b[i] * b[i]
+        val x = a[i] / scaleA
+        val y = b[i] / scaleB
+        dot += x * y
+        left += x * x
+        right += y * y
     }
     return if (left == 0.0 || right == 0.0) 0.0 else dot / sqrt(left * right)
 }

@@ -63,7 +63,9 @@ fun main(args: Array<String>) {
                                 saveQueryMeta = "--no-query-meta" !in flags,
                             ),
                     )
-                println(json.writeValueAsString(runSingle(mapOf("question" to args[2]), Path.of(args[1]), options)))
+                val result = runSingle(mapOf("question" to args[2]), Path.of(args[1]), options)
+                println(json.writeValueAsString(result))
+                if ("llm_answer_error" in result.meta) exitProcess(1)
             }
 
             else -> {

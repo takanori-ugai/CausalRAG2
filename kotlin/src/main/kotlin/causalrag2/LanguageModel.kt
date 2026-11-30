@@ -8,6 +8,7 @@ import dev.langchain4j.data.message.ChatMessage
 import dev.langchain4j.data.message.SystemMessage
 import dev.langchain4j.data.message.UserMessage
 import dev.langchain4j.exception.ContentFilteredException
+import dev.langchain4j.exception.HttpException
 import dev.langchain4j.http.client.jdk.JdkHttpClient
 import dev.langchain4j.model.chat.request.ChatRequest
 import dev.langchain4j.model.chat.response.ChatResponse
@@ -17,6 +18,7 @@ import dev.langchain4j.model.openai.OpenAiResponsesChatModel
 import dev.langchain4j.model.openai.OpenAiResponsesChatRequestParameters
 import dev.langchain4j.model.openai.OpenAiResponsesChatResponseMetadata
 import dev.langchain4j.model.openai.OpenAiTokenUsage
+import dev.langchain4j.model.output.FinishReason
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Duration
@@ -145,16 +147,12 @@ class OpenAiLanguageModel(
                                 .messages(messages)
                                 .parameters(parameters)
                                 .build(),
-                        ).toCompletion()
-                if (result.text.isNotBlank()) return result
+                        )
+                return result.toCompletion()
             } catch (e: ContentFilteredException) {
                 return Completion(e.message.orEmpty().trim())
             } catch (e: Exception) {
-                if (Thread.currentThread().isInterrupted || e is InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    throw e
-                }
-                // Some providers only expose Chat Completions.
+                if (!e.isUnsupportedResponsesEndpoint()) throw e
             }
         }
         val parameters =
@@ -178,10 +176,24 @@ class OpenAiLanguageModel(
         }
     }
 
+    private fun Exception.isUnsupportedResponsesEndpoint(): Boolean {
+        val http =
+            generateSequence<Throwable>(this) { it.cause }.filterIsInstance<HttpException>().firstOrNull()
+                ?: return false
+        if (http.statusCode() in setOf(405, 501)) return true
+        if (http.statusCode() != 404) return false
+        val message = http.message.orEmpty()
+        val error = jsonObject(message).path("error")
+        val description = error.string("message").ifBlank { message }.lowercase()
+        return error.string("code") != "model_not_found" &&
+            ("endpoint" in description || "route" in description || "cannot post /" in description)
+    }
+
     private fun configuredKey(): String =
         requireNotNull(apiKey?.takeIf { it.isNotBlank() }) { "Set OPENAI_API_KEY or supply a LanguageModel." }
 
     private fun ChatResponse.toCompletion(): Completion {
+        if (finishReason() == FinishReason.CONTENT_FILTER) throw ContentFilteredException("Response filtered by the provider.")
         val usage =
             tokenUsage()?.let {
                 TokenUsage(

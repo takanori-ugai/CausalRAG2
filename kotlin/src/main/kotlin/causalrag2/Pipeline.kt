@@ -95,7 +95,7 @@ class CausalRAG2Pipeline(
         question: String,
         options: QueryOptions = QueryOptions(),
     ): QueryResult {
-        val seeds = chooseSeeds(graph, question, embedding, vectors, options.seed)
+        val seeds = chooseSeeds(graph, question, embedding, vectors, options.seed, options.expansion)
         val subgraph = expandSubgraph(seeds.nodes, graph, seeds.nodeScores.mapValues { it.value.combined }, options.expansion)
         val contexts = buildContexts(graph, subgraph, seeds, question, options)
         val generation = options.generation
@@ -112,13 +112,21 @@ class CausalRAG2Pipeline(
                 "max_answer_words" to generation.draftMaxWords.positiveOr(80),
             ) + if (generation.returnDraftAnswer) "" else "\n\nNote: Set p_answer to an empty string."
 
+        val relationQuery = generation.forceRelationTextUnit && filteredWords(question, 3).any { it in relationWords }
+        val relationEvidence =
+            if (relationQuery) {
+                contexts.textUnits.firstOrNull { item -> relationWords.any { it in normalize(item.content) } }
+                    ?: contexts.textUnits.firstOrNull()
+            } else {
+                null
+            }
         val rerankItems = contexts.rerank.toMutableList()
         var table = assignIds(rerankItems)
         var rerankInput = rerankPrompt(table)
         while (generation.rerankPromptMaxTokens > 0 && estimateTokens(rerankInput) > generation.rerankPromptMaxTokens) {
             val drop =
                 rerankItems.indices
-                    .filter { rerankItems[it].originalId !in seeds.summaries }
+                    .filter { rerankItems[it].originalId !in seeds.summaries && rerankItems[it] != relationEvidence }
                     .minByOrNull { rerankItems[it].score } ?: -1
             if (drop < 0) break
             rerankItems.removeAt(drop)
@@ -137,7 +145,12 @@ class CausalRAG2Pipeline(
             input: String,
             system: String,
             maxTokens: Int,
+            promptBudget: Int,
         ): String {
+            if (promptBudget > 0 && estimateTokens(input) > promptBudget) {
+                debug["llm_${stage}_error"] = "Prompt exceeds its $promptBudget-token budget."
+                return ""
+            }
             val result =
                 try {
                     client.complete(CompletionRequest(input, system, maxTokens, generation.temperature, generation = true))
@@ -155,16 +168,21 @@ class CausalRAG2Pipeline(
             )
             return result.text
         }
-        val rerankOutput = complete("define", rerankInput, "You are a careful analyst.", generation.rerankMaxOutputTokens)
+        val rerankOutput =
+            complete(
+                "define",
+                rerankInput,
+                "You are a careful analyst.",
+                generation.rerankMaxOutputTokens,
+                generation.rerankPromptMaxTokens,
+            )
         val parsed = jsonObject(rerankOutput)
         var preciseIds = parsed.strings("precise").limited(generation.preciseMaxItems)
         val counterfactualIds = parsed.strings("ct_precise").limited(generation.counterfactualMaxItems)
         var precise = resolveIds(preciseIds, table, generation.preciseMaxItems).map(table::getValue)
         if (precise.isEmpty()) precise = table.values.toList().limited(generation.preciseMaxItems)
 
-        if (generation.forceRelationTextUnit && filteredWords(question, 3).any { it in relationWords } &&
-            precise.none { it.type == "text_unit" }
-        ) {
+        if (relationQuery && precise.none { it.type == "text_unit" }) {
             val units =
                 contexts.textUnits.mapNotNull { candidate ->
                     table.entries.firstOrNull { it.value == candidate }
@@ -201,7 +219,14 @@ class CausalRAG2Pipeline(
             answerItems.removeLast()
             answerInput = answerPrompt()
         }
-        val answerOutput = complete("answer", answerInput, "You are a helpful assistant.", generation.answerMaxOutputTokens)
+        val answerOutput =
+            complete(
+                "answer",
+                answerInput,
+                "You are a helpful assistant.",
+                generation.answerMaxOutputTokens,
+                generation.answerPromptMaxTokens,
+            )
         val selected = if (options.context.retrievedMode == RetrievedContextMode.PRECISE) precise else contexts.recall
 
         fun nodeDetails(key: String): Map<String, Any?> {
@@ -278,7 +303,7 @@ private fun roundedScore(score: Double): Double = kotlin.math.round(score * 1_00
 
 private val relationWords = setOf("spouse", "husband", "wife", "married", "partner")
 
-private val shortIdPattern = Regex("[CNTE]\\d+")
+private val shortIdPattern = Regex("""(?<![\p{L}\p{N}_])[CNTE][0-9]+(?![\p{L}\p{N}_])""")
 
 private fun resolveIds(
     ids: List<String>,

@@ -28,7 +28,7 @@ data class IndexOptions(
     val cache: Boolean = true,
 ) {
     init {
-        require(chunkSize > 0 && chunkOverlap >= 0)
+        require(chunkSize > 0 && chunkOverlap in 0 until chunkSize) { "Chunk overlap must be smaller than the positive chunk size" }
         require(maxClusterSize > 0 && maxLevels >= 0 && maxWorkers > 0)
         require(fuzzyThreshold in 0.0..1.0 && embeddingThreshold in 0.0..1.0)
     }
@@ -125,7 +125,12 @@ private fun readDocuments(source: Any): List<String> =
                             }.map { row ->
                                 listOf("text", "context_text", "abstract")
                                     .firstNotNullOfOrNull { field ->
-                                        row.string(field).takeIf(String::isNotEmpty)
+                                        row
+                                            .get(field)
+                                            ?.takeUnless {
+                                                it.isNull || (it.isBoolean && !it.booleanValue()) ||
+                                                    (it.isNumber && it.doubleValue() == 0.0)
+                                            }?.let { row.string(field).takeIf(String::isNotEmpty) }
                                     }.orEmpty()
                             }.filter(String::isNotBlank)
                             .toList()
@@ -197,8 +202,17 @@ private fun cachedExtraction(
     val hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest("$model\n$input".toByteArray()))
     val directory = Files.createDirectories(root.resolve("causalrag2_cache/extraction"))
     val path = directory.resolve("$hash.txt")
-    if (Files.isRegularFile(path)) return Files.readString(path)
+    if (Files.isRegularFile(path)) {
+        val cached =
+            try {
+                Files.readString(path)
+            } catch (_: java.nio.file.NoSuchFileException) {
+                ""
+            }
+        if (isExtraction(cached)) return cached
+    }
     val response = client.complete(CompletionRequest(input, temperature = null)).text
+    if (!isExtraction(response)) return response
     val temp = Files.createTempFile(directory, "extract-", ".tmp")
     try {
         Files.writeString(temp, response)
@@ -208,6 +222,9 @@ private fun cachedExtraction(
     }
     return response
 }
+
+private fun isExtraction(text: String): Boolean =
+    text.trim() == "<|COMPLETE|>" || parseExtraction(text, "").first.any { nameKey(it.name).isNotEmpty() }
 
 private data class Mention(
     val name: String,
@@ -559,8 +576,7 @@ internal fun buildGates(
                     .complete(CompletionRequest(query, temperature = null))
                     .text
                     .trim()
-                    .lowercase()
-                    .startsWith("yes")
+                    .equals("yes", ignoreCase = true)
             }.zip(pairs)
             .filter { it.first }
             .map { it.second }

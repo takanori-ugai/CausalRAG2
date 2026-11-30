@@ -310,4 +310,57 @@ class PipelineTest {
             root.toFile().deleteRecursively()
         }
     }
+
+    @Test
+    fun disabledCausalEdgesCannotSeedTheirEndpoints() {
+        val nodes = mutableListOf(Node("C:0", "rain", ""), Node("C:1", "flood", ""))
+        val graph = GraphData(nodes, listOf(Edge("causal:0->1", "C:0", "C:1", "causal", "gate", "forward")), emptyMap())
+        nodes.clear()
+        val embedding = HashingEmbedding()
+        val vectors = graph.nodes.associate { it.key to embedding.encode(it.title) }
+        val seed = SeedOptions(entities = 0, communities = 1, summaryTopK = 0)
+        val enabled = chooseSeeds(graph, "rain", embedding, vectors, seed)
+        val disabled = chooseSeeds(graph, "rain", embedding, vectors, seed, ExpansionOptions(enableCausal = false))
+        assertEquals(listOf("C:0", "C:1"), enabled.nodes)
+        assertEquals(listOf("C:0"), disabled.nodes)
+        assertTrue(disabled.edges.isEmpty())
+        assertEquals(1.0, cosine(doubleArrayOf(1e200), doubleArrayOf(1e200)))
+    }
+
+    @Test
+    fun unusableResponseDoesNotPoisonExtractionCache() {
+        val root = Files.createTempDirectory("causalrag2-cache-recovery")
+        try {
+            val options = IndexOptions(llmReports = false, buildCausal = false)
+            kotlin.test.assertFails {
+                buildGraph("Aspirin reduces inflammation.", root, options, LanguageModel { Completion("Request declined.") })
+            }
+            buildGraph(
+                "Aspirin reduces inflammation.",
+                root,
+                options,
+                LanguageModel {
+                    Completion("""("entity"<|>Aspirin<|>concept<|>A medication)<|COMPLETE|>""")
+                },
+            )
+            assertTrue(loadGraph(root).nodes.any { it.title == "Aspirin" })
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun pipelineDoesNotSendPromptsThatCannotFit() {
+        val graph = GraphData(listOf(Node("C:0", "rain", "rain")), emptyList(), emptyMap())
+        val client = LanguageModel { throw AssertionError("Oversized prompt was sent") }
+        val result =
+            CausalRAG2Pipeline(graph, client, HashingEmbedding()).run(
+                "rain",
+                QueryOptions(
+                    generation = GenerationOptions(rerankPromptMaxTokens = 1, answerPromptMaxTokens = 1),
+                ),
+            )
+        assertTrue("llm_define_error" in result.meta)
+        assertTrue("llm_answer_error" in result.meta)
+    }
 }
