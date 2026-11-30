@@ -636,7 +636,7 @@ def _build_context_table(items: List[ContextItem]) -> str:
         content = item.content.strip()
         if content:
             lines.append(f"{item.short_id}: {content}")
-    return "\\n".join(lines) if lines else "(none)"
+    return "\n".join(lines) if lines else "(none)"
 
 
 def _trim_context_by_tokens(
@@ -669,7 +669,7 @@ def _resolve_short_ids(ids: Iterable[str], mapping: Dict[str, ContextItem], max_
         candidates: List[str] = []
         if key:
             candidates.append(key)
-        candidates.extend(re.findall(r"[CNTE]\\d+", key))
+        candidates.extend(re.findall(r"[CNTE]\d+", key))
         picked = None
         for candidate in candidates:
             if candidate in mapping:
@@ -1095,7 +1095,7 @@ def expand_subgraph(
         newly_added = []
         gains = []
         for target, (gain, edge_idx) in sorted_candidates:
-            if len(sub_nodes) >= max_nodes:
+            if max_nodes > 0 and len(sub_nodes) >= max_nodes:
                 break
             sub_nodes.add(target)
             newly_added.append(target)
@@ -1559,8 +1559,9 @@ def run_single(
         edge_weights,
     )
 
-    sub_nodes_list = [graph.nodes[graph.node_index[k]] for k in sub_nodes if k in graph.node_index]
-    sub_edges_list = [graph.edges[idx] for idx in sub_edges]
+    # Preserve graph order as a tie-breaker when context items have equal scores.
+    sub_nodes_list = [node for node in graph.nodes if node.key in sub_nodes]
+    sub_edges_list = [graph.edges[idx] for idx in sorted(sub_edges)]
 
     usage_total: Dict[str, int] = {"input_tokens": 0, "output_tokens": 0, "cached_input_tokens": 0}
     estimated = False
@@ -1774,7 +1775,10 @@ def run_single(
         relation_keywords = _relation_keywords(question)
         has_text_unit = any(item.item_type == "text_unit" for item in precise_items)
         if relation_keywords and not has_text_unit:
-            candidate = _pick_relation_text_unit(causal_text_items, relation_keywords)
+            candidate = _pick_relation_text_unit(
+                [item for item in causal_text_items if item.short_id in id_map and id_map[item.short_id] is item],
+                relation_keywords,
+            )
             if candidate and candidate not in precise_items:
                 precise_items = [candidate] + precise_items
                 if causal_precise_max_items and causal_precise_max_items > 0:
