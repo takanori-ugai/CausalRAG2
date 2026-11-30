@@ -3,14 +3,15 @@ package causalrag2
 import java.nio.file.Path
 import kotlin.system.exitProcess
 
-private val usage = """
+private val usage =
+    """
     CausalRAG2
       index <source> <graph-root> [--model MODEL] [--chunk-size N] [--chunk-overlap N]
             [--max-cluster-size N] [--max-levels N] [--max-workers N]
             [--extractive-reports] [--no-causal] [--no-cache]
       query <graph-root> <question> [--model MODEL] [--max-hops N] [--precise]
             [--no-causal] [--causal-rerank] [--no-query-meta]
-""".trimIndent()
+    """.trimIndent()
 
 fun main(args: Array<String>) {
     if (args.isEmpty() || args[0] in setOf("--help", "-h")) {
@@ -22,33 +23,52 @@ fun main(args: Array<String>) {
         val flags = parseFlags(args[0], args.drop(3))
         val model = flags["--model"] ?: DEFAULT_OPENAI_MODEL
         when (args[0]) {
-            "index" -> buildGraph(
-                args[1], Path.of(args[2]),
-                IndexOptions(
-                    model = model,
-                    chunkSize = flags["--chunk-size"]?.toInt() ?: 1200,
-                    chunkOverlap = flags["--chunk-overlap"]?.toInt() ?: 150,
-                    maxClusterSize = flags["--max-cluster-size"]?.toInt() ?: 10,
-                    maxLevels = flags["--max-levels"]?.toInt() ?: 4,
-                    maxWorkers = flags["--max-workers"]?.toInt() ?: 8,
-                    llmReports = "--extractive-reports" !in flags,
-                    buildCausal = "--no-causal" !in flags,
-                    cache = "--no-cache" !in flags,
-                ),
-            )
-            "query" -> {
-                val options = QueryOptions(
-                    expansion = ExpansionOptions(maxHops = flags["--max-hops"]?.toInt() ?: 5, enableCausal = "--no-causal" !in flags),
-                    context = ContextOptions(retrievedMode = if ("--precise" in flags) RetrievedContextMode.PRECISE else RetrievedContextMode.RECALL),
-                    generation = GenerationOptions(
+            "index" -> {
+                buildGraph(
+                    args[1],
+                    Path.of(args[2]),
+                    IndexOptions(
                         model = model,
-                        rerankMode = if ("--causal-rerank" in flags) RerankMode.CAUSAL else RerankMode.COUNTERFACTUAL,
-                        saveQueryMeta = "--no-query-meta" !in flags,
+                        chunkSize = flags["--chunk-size"]?.toInt() ?: 1200,
+                        chunkOverlap = flags["--chunk-overlap"]?.toInt() ?: 150,
+                        maxClusterSize = flags["--max-cluster-size"]?.toInt() ?: 10,
+                        maxLevels = flags["--max-levels"]?.toInt() ?: 4,
+                        maxWorkers = flags["--max-workers"]?.toInt() ?: 8,
+                        llmReports = "--extractive-reports" !in flags,
+                        buildCausal = "--no-causal" !in flags,
+                        cache = "--no-cache" !in flags,
                     ),
                 )
-                println(gson.toJson(runSingle(mapOf("question" to args[2]), Path.of(args[1]), options)))
             }
-            else -> error("Unknown subcommand ${args[0]}")
+
+            "query" -> {
+                val options =
+                    QueryOptions(
+                        expansion = ExpansionOptions(maxHops = flags["--max-hops"]?.toInt() ?: 5, enableCausal = "--no-causal" !in flags),
+                        context =
+                            ContextOptions(
+                                retrievedMode =
+                                    if ("--precise" in
+                                        flags
+                                    ) {
+                                        RetrievedContextMode.PRECISE
+                                    } else {
+                                        RetrievedContextMode.RECALL
+                                    },
+                            ),
+                        generation =
+                            GenerationOptions(
+                                model = model,
+                                rerankMode = if ("--causal-rerank" in flags) RerankMode.CAUSAL else RerankMode.COUNTERFACTUAL,
+                                saveQueryMeta = "--no-query-meta" !in flags,
+                            ),
+                    )
+                println(json.writeValueAsString(runSingle(mapOf("question" to args[2]), Path.of(args[1]), options)))
+            }
+
+            else -> {
+                error("Unknown subcommand ${args[0]}")
+            }
         }
     } catch (e: Exception) {
         System.err.println(e.cause?.message ?: e.message)
@@ -56,14 +76,22 @@ fun main(args: Array<String>) {
     }
 }
 
-private fun parseFlags(command: String, arguments: List<String>): Map<String, String> {
-    val values = when (command) {
-        "index" -> setOf("--model", "--chunk-size", "--chunk-overlap", "--max-cluster-size", "--max-levels", "--max-workers")
-        "query" -> setOf("--model", "--max-hops")
-        else -> error("Unknown subcommand $command")
-    }
-    val switches = if (command == "index") setOf("--extractive-reports", "--no-causal", "--no-cache")
-        else setOf("--precise", "--no-causal", "--causal-rerank", "--no-query-meta")
+private fun parseFlags(
+    command: String,
+    arguments: List<String>,
+): Map<String, String> {
+    val values =
+        when (command) {
+            "index" -> setOf("--model", "--chunk-size", "--chunk-overlap", "--max-cluster-size", "--max-levels", "--max-workers")
+            "query" -> setOf("--model", "--max-hops")
+            else -> error("Unknown subcommand $command")
+        }
+    val switches =
+        if (command == "index") {
+            setOf("--extractive-reports", "--no-causal", "--no-cache")
+        } else {
+            setOf("--precise", "--no-causal", "--causal-rerank", "--no-query-meta")
+        }
     return buildMap {
         val args = arguments.iterator()
         while (args.hasNext()) {
@@ -74,7 +102,9 @@ private fun parseFlags(command: String, arguments: List<String>): Map<String, St
                 val value = args.next()
                 require(!value.startsWith("--")) { "Missing value for $flag" }
                 put(flag, value)
-            } else put(flag, "")
+            } else {
+                put(flag, "")
+            }
         }
     }
 }

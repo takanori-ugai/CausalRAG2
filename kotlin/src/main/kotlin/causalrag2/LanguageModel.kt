@@ -1,11 +1,9 @@
 package causalrag2
 
+import com.fasterxml.jackson.annotation.JsonProperty
 import com.google.gson.Gson
-import com.google.gson.annotations.SerializedName
 import com.knuddels.jtokkit.Encodings
 import com.knuddels.jtokkit.api.EncodingType
-import com.google.gson.JsonObject
-import com.google.gson.JsonParser
 import dev.langchain4j.data.message.ChatMessage
 import dev.langchain4j.data.message.SystemMessage
 import dev.langchain4j.data.message.UserMessage
@@ -26,18 +24,24 @@ import java.util.concurrent.ConcurrentHashMap
 
 internal const val DEFAULT_OPENAI_MODEL = "gpt-6-luna"
 
-data class Completion(val text: String, val usage: TokenUsage? = null)
+data class Completion(
+    val text: String,
+    val usage: TokenUsage? = null,
+)
 
 data class TokenUsage(
-    @SerializedName("input_tokens") val inputTokens: Int = 0,
-    @SerializedName("output_tokens") val outputTokens: Int = 0,
-    @SerializedName("cached_input_tokens") val cachedInputTokens: Int = 0,
+    @get:JsonProperty("input_tokens") val inputTokens: Int = 0,
+    @get:JsonProperty("output_tokens") val outputTokens: Int = 0,
+    @get:JsonProperty("cached_input_tokens") val cachedInputTokens: Int = 0,
     val estimated: Boolean = false,
 ) {
-    operator fun plus(other: TokenUsage) = TokenUsage(
-        inputTokens + other.inputTokens, outputTokens + other.outputTokens,
-        cachedInputTokens + other.cachedInputTokens, estimated || other.estimated,
-    )
+    operator fun plus(other: TokenUsage) =
+        TokenUsage(
+            inputTokens + other.inputTokens,
+            outputTokens + other.outputTokens,
+            cachedInputTokens + other.cachedInputTokens,
+            estimated || other.estimated,
+        )
 }
 
 /** Implementations used for indexing can be called concurrently. */
@@ -53,27 +57,19 @@ data class CompletionRequest(
     val generation: Boolean = false,
 )
 
-internal val gson = Gson()
-internal fun JsonObject.string(key: String): String =
-    get(key)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
-
-internal fun jsonObject(text: String): JsonObject {
-    val start = text.indexOf('{')
-    val end = text.lastIndexOf('}')
-    if (start < 0 || end < start) return JsonObject()
-    return runCatching { JsonParser.parseString(text.substring(start, end + 1)).asJsonObject }
-        .getOrElse { JsonObject() }
-}
-
 private val templates = ConcurrentHashMap<String, String>()
 private val templateField = Regex("""\{\{|}}|\{([a-z_]+)}""")
 
-internal fun prompt(name: String, vararg values: Pair<String, Any>): String {
-    val template = templates.computeIfAbsent(name) {
-        checkNotNull(CompletionRequest::class.java.getResource("/causalrag2/$name.txt")) {
-            "Missing prompt template $name"
-        }.readText()
-    }
+internal fun prompt(
+    name: String,
+    vararg values: Pair<String, Any>,
+): String {
+    val template =
+        templates.computeIfAbsent(name) {
+            checkNotNull(CompletionRequest::class.java.getResource("/causalrag2/$name.txt")) {
+                "Missing prompt template $name"
+            }.readText()
+        }
     val fields = values.toMap()
     return templateField.replace(template) { match ->
         when (match.value) {
@@ -98,42 +94,58 @@ class OpenAiLanguageModel(
     private val chatModel by lazy { createChatModel(Duration.ofMinutes(5), 0) }
     private val indexingModel by lazy { createChatModel(Duration.ofSeconds(60), 4) }
 
-    private fun createChatModel(timeout: Duration, retries: Int): OpenAiChatModel =
-        OpenAiChatModel.builder()
+    private fun createChatModel(
+        timeout: Duration,
+        retries: Int,
+    ): OpenAiChatModel =
+        OpenAiChatModel
+            .builder()
             .baseUrl(baseUrl)
             .apiKey(configuredKey())
             .modelName(model)
             .timeout(timeout)
             .maxRetries(retries)
             .build()
+
     private val responsesModel by lazy {
-        OpenAiResponsesChatModel.builder()
+        OpenAiResponsesChatModel
+            .builder()
             .baseUrl(baseUrl)
             .apiKey(configuredKey())
             .modelName(model)
             .httpClientBuilder(
-                JdkHttpClient.builder()
+                JdkHttpClient
+                    .builder()
                     .connectTimeout(Duration.ofSeconds(30))
                     .readTimeout(Duration.ofMinutes(5)),
-            )
-            .build()
+            ).build()
     }
 
     override fun complete(request: CompletionRequest): Completion {
         val defaultTemperatureOnly = model.startsWith("gpt-5") || model.startsWith("gpt-6")
         val temperature = request.temperature?.takeIf { !defaultTemperatureOnly || it == 1.0 }
-        val messages = buildList<ChatMessage> {
-            if (request.system.isNotBlank()) add(SystemMessage.from(request.system))
-            add(UserMessage.from(request.prompt))
-        }
+        val messages =
+            buildList<ChatMessage> {
+                if (request.system.isNotBlank()) add(SystemMessage.from(request.system))
+                add(UserMessage.from(request.prompt))
+            }
         if (request.generation) {
-            val parameters = OpenAiResponsesChatRequestParameters.builder()
-                .temperature(temperature)
-                .maxOutputTokens(request.maxOutputTokens)
-                .build()
+            val parameters =
+                OpenAiResponsesChatRequestParameters
+                    .builder()
+                    .temperature(temperature)
+                    .maxOutputTokens(request.maxOutputTokens)
+                    .build()
             try {
-                val result = responsesModel.chat(ChatRequest.builder().messages(messages).parameters(parameters).build())
-                    .toCompletion()
+                val result =
+                    responsesModel
+                        .chat(
+                            ChatRequest
+                                .builder()
+                                .messages(messages)
+                                .parameters(parameters)
+                                .build(),
+                        ).toCompletion()
                 if (result.text.isNotBlank()) return result
             } catch (e: ContentFilteredException) {
                 return Completion(e.message.orEmpty().trim())
@@ -145,13 +157,22 @@ class OpenAiLanguageModel(
                 // Some providers only expose Chat Completions.
             }
         }
-        val parameters = OpenAiChatRequestParameters.builder()
-            .temperature(temperature)
-            .maxCompletionTokens(request.maxOutputTokens)
-            .build()
+        val parameters =
+            OpenAiChatRequestParameters
+                .builder()
+                .temperature(temperature)
+                .maxCompletionTokens(request.maxOutputTokens)
+                .build()
         return try {
             val client = if (request.generation) chatModel else indexingModel
-            client.chat(ChatRequest.builder().messages(messages).parameters(parameters).build()).toCompletion()
+            client
+                .chat(
+                    ChatRequest
+                        .builder()
+                        .messages(messages)
+                        .parameters(parameters)
+                        .build(),
+                ).toCompletion()
         } catch (e: ContentFilteredException) {
             Completion(e.message.orEmpty().trim())
         }
@@ -161,23 +182,28 @@ class OpenAiLanguageModel(
         requireNotNull(apiKey?.takeIf { it.isNotBlank() }) { "Set OPENAI_API_KEY or supply a LanguageModel." }
 
     private fun ChatResponse.toCompletion(): Completion {
-        val usage = tokenUsage()?.let {
-            TokenUsage(
-                inputTokens = it.inputTokenCount() ?: 0,
-                outputTokens = it.outputTokenCount() ?: 0,
-                cachedInputTokens = (it as? OpenAiTokenUsage)?.inputTokensDetails()?.cachedTokens() ?: 0,
-            )
-        }
-        val text = aiMessage()?.text().orEmpty().ifBlank {
-            // LangChain4j's Responses adapter only maps output_text into AiMessage.
-            val raw = (metadata() as? OpenAiResponsesChatResponseMetadata)?.rawHttpResponse()?.body()
-            raw?.let(::jsonObject)?.let { response ->
-                response.getAsJsonArray("output")?.flatMap { item ->
-                    item.asJsonObject.getAsJsonArray("content")?.asList().orEmpty()
-                }?.joinToString("") { it.asJsonObject.string("refusal") }.orEmpty()
-                    .ifBlank { response.string("output_text") }
-            }.orEmpty()
-        }
+        val usage =
+            tokenUsage()?.let {
+                TokenUsage(
+                    inputTokens = it.inputTokenCount() ?: 0,
+                    outputTokens = it.outputTokenCount() ?: 0,
+                    cachedInputTokens = (it as? OpenAiTokenUsage)?.inputTokensDetails()?.cachedTokens() ?: 0,
+                )
+            }
+        val text =
+            aiMessage()?.text().orEmpty().ifBlank {
+                // LangChain4j's Responses adapter only maps output_text into AiMessage.
+                val raw = (metadata() as? OpenAiResponsesChatResponseMetadata)?.rawHttpResponse()?.body()
+                raw
+                    ?.let(::jsonObject)
+                    ?.let { response ->
+                        response
+                            .path("output")
+                            .flatMap { it.path("content") }
+                            .joinToString("") { it.string("refusal") }
+                            .ifBlank { response.string("output_text") }
+                    }.orEmpty()
+            }
         return Completion(text.trim(), usage)
     }
 }
@@ -186,9 +212,19 @@ private fun environment(key: String): String? {
     System.getenv(key)?.takeIf { it.isNotBlank() }?.let { return it }
     for (path in listOf(Path.of(".env"), Path.of("../.env"))) {
         if (!Files.isRegularFile(path)) continue
-        Files.readAllLines(path).firstOrNull {
-            it.trim().removePrefix("export ").substringBefore('=').trim() == key
-        }?.substringAfter('=')?.trim()?.trim('"', '\'')?.takeIf { it.isNotBlank() }?.let { return it }
+        Files
+            .readAllLines(path)
+            .firstOrNull {
+                it
+                    .trim()
+                    .removePrefix("export ")
+                    .substringBefore('=')
+                    .trim() == key
+            }?.substringAfter('=')
+            ?.trim()
+            ?.trim('"', '\'')
+            ?.takeIf { it.isNotBlank() }
+            ?.let { return it }
     }
     return null
 }
