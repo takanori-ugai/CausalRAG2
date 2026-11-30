@@ -754,7 +754,7 @@ def build_graph(
     report_levels: Dict[int, List[int]] = defaultdict(list)
     for cid, c in communities.items():
         report_levels[c.level].append(cid)
-    for level in sorted(report_levels, reverse=True):
+    for level in sorted(report_levels):
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
             for cid, rep in pool.map(make_report, report_levels[level]):
                 communities[cid].title = rep["title"]

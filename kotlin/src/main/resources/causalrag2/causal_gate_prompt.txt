@@ -1,0 +1,17 @@
+-Goal-
+Given two text snippets A and B, decide whether there is any plausible causal relationship between them (either direction) under some reasonable context.
+
+-Steps-
+Read A and B, and consider whether one could plausibly influence the other (directly or indirectly).
+Require a plausible mechanism; ignore mere correlation or co-occurrence.
+If uncertain or only associative, choose "no".
+
+-Output-
+Return exactly one token: "yes" or "no". No extra text.
+
+######################
+-Real Data-
+A: {a_text}
+B: {b_text}
+######################
+Output:

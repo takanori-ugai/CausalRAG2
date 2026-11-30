@@ -1,0 +1,28 @@
+---Role---
+
+You are a helpful assistant answering the user's question.
+
+
+---Goal---
+
+Answer the question using the provided evidence context. A draft answer may be provided; use it only if it is supported by the evidence.
+
+
+---Evidence Context---
+
+{report_context}
+
+
+---Draft Answer (optional)---
+
+{draft_answer}
+
+
+---Question---
+
+{query}
+
+
+---Answer Format---
+
+Concise, direct, and neutral.

@@ -86,6 +86,9 @@ pip install -e ".[data]"    # optional: only to rebuild HolisQA (scripts/holisqa
 cp .env.example .env        # then add your OPENAI_API_KEY
 ```
 
+The Kotlin/JVM port includes a Gradle project and CLI. See the
+[Kotlin quickstart](kotlin/README.md) for setup and Parquet interoperability.
+
 ## Quickstart: text → causal-gated graph → QA
 
 `build_graph` constructs the **hierarchical graph with causal gates** (entities →

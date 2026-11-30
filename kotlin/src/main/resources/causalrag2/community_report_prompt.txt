@@ -1,0 +1,12 @@
+-Goal-
+Write a concise report that summarizes a community of related entities and
+relationships extracted from a knowledge graph.
+
+-Output-
+Return JSON only: {{"title": "<a 5-7 word title naming the community>", "summary": "<2-4 sentences describing the community's main entities, themes, and how they relate>"}}.
+
+######################
+-Community Data-
+{records}
+######################
+Output:
