@@ -2,6 +2,7 @@ plugins {
     kotlin("jvm") version "2.4.21"
     id("org.jlleitschuh.gradle.ktlint") version "14.2.0"
     application
+    jacoco
 }
 
 group = "com.causalrag2"
@@ -25,4 +26,11 @@ application { mainClass.set("causalrag2.CliKt") }
 
 ktlint {
     version.set("1.8.0")
+}
+
+tasks.jacocoTestReport {
+    dependsOn(tasks.test)
+    reports {
+        xml.required.set(true)
+    }
 }
