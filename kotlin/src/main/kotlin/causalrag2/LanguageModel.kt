@@ -149,8 +149,6 @@ class OpenAiLanguageModel(
                                 .build(),
                         )
                 return result.toCompletion()
-            } catch (e: ContentFilteredException) {
-                return Completion(e.message.orEmpty().trim())
             } catch (e: Exception) {
                 if (!e.isUnsupportedResponsesEndpoint()) throw e
             }
@@ -194,6 +192,15 @@ class OpenAiLanguageModel(
 
     private fun ChatResponse.toCompletion(): Completion {
         if (finishReason() == FinishReason.CONTENT_FILTER) throw ContentFilteredException("Response filtered by the provider.")
+        val response =
+            (metadata() as? OpenAiResponsesChatResponseMetadata)?.rawHttpResponse()?.body()?.let(::jsonObject)
+        check(response?.string("status") != "failed") {
+            response
+                ?.path("error")
+                ?.string("message")
+                .orEmpty()
+                .ifBlank { "Responses request failed." }
+        }
         val usage =
             tokenUsage()?.let {
                 TokenUsage(
@@ -205,9 +212,7 @@ class OpenAiLanguageModel(
         val text =
             aiMessage()?.text().orEmpty().ifBlank {
                 // LangChain4j's Responses adapter only maps output_text into AiMessage.
-                val raw = (metadata() as? OpenAiResponsesChatResponseMetadata)?.rawHttpResponse()?.body()
-                raw
-                    ?.let(::jsonObject)
+                response
                     ?.let { response ->
                         response
                             .path("output")
@@ -228,6 +233,7 @@ private fun environment(key: String): String? {
             .readAllLines(path)
             .firstOrNull {
                 it
+                    .removePrefix("\uFEFF")
                     .trim()
                     .removePrefix("export ")
                     .substringBefore('=')

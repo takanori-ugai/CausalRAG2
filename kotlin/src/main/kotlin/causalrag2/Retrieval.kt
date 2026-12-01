@@ -216,7 +216,8 @@ internal fun chooseSeeds(
         if (unit.isNotEmpty() && unit in unitScores) unitNodes.getOrPut(unit, ::linkedSetOf).add(node)
     }
     for (node in graph.nodes) for (unit in node.textUnitIds) associate(unit, node.key)
-    for (edge in graph.edges) {
+    val allowedEdges = graph.edges.filter(expansion::allows)
+    for (edge in allowedEdges) {
         for (unit in edge.textUnitIds) {
             associate(unit, edge.source)
             associate(unit, edge.target)
@@ -235,7 +236,7 @@ internal fun chooseSeeds(
     val edgeQuery = filteredWords(query, seeds.edgeMinTokenLength).toSet()
     val edgeAlpha = seeds.edgeLexicalAlpha.coerceIn(0.0, 1.0)
     val representatives =
-        graph.edges.groupBy(Edge::baseId).mapValues { (id, edges) ->
+        allowedEdges.groupBy(Edge::baseId).mapValues { (id, edges) ->
             edges.firstOrNull { it.id == id } ?: edges.first()
         }
     val edgeScores =
@@ -253,10 +254,9 @@ internal fun chooseSeeds(
             val lexical = overlap(edgeQuery, filteredWords("$titleA $titleB ${edge.description}", seeds.edgeMinTokenLength))
             edgeAlpha * (combined(edge.source) + combined(edge.target)) / 2 + (1 - edgeAlpha) * lexical
         }
-    val eligible = graph.edges.filter(expansion::allows).groupBy(Edge::baseId)
     val edgeSeeds =
         edgeScores.entries
-            .filter { it.value >= seeds.edgeMinScore && it.key in eligible }
+            .filter { it.value >= seeds.edgeMinScore }
             .sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key })
             .take(seeds.edgeTopK.coerceAtLeast(0))
             .map { it.key }

@@ -5,8 +5,10 @@ import tools.jackson.databind.node.ObjectNode
 import java.net.InetSocketAddress
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -16,6 +18,9 @@ class OpenAiLanguageModelTest {
         val requests = LinkedBlockingQueue<Pair<String, ObjectNode>>()
         val responsesAvailable = AtomicBoolean(true)
         val refusal = AtomicBoolean(false)
+        val responseOverride =
+            java.util.concurrent.atomic
+                .AtomicReference<String?>()
         val failureStatus =
             java.util.concurrent.atomic
                 .AtomicInteger(404)
@@ -30,6 +35,10 @@ class OpenAiLanguageModelTest {
                     when {
                         !available -> {
                             """{"error":{"message":"Unsupported endpoint"}}"""
+                        }
+
+                        endpoint == "/v1/responses" && responseOverride.get() != null -> {
+                            checkNotNull(responseOverride.get())
                         }
 
                         endpoint == "/v1/responses" && refusal.get() -> {
@@ -78,6 +87,19 @@ class OpenAiLanguageModelTest {
 
             refusal.set(true)
             assertEquals("Request declined.", model.complete(request).text)
+            assertEquals("/v1/responses", requests.remove().first)
+            assertTrue(requests.isEmpty())
+
+            responseOverride.set(
+                """{"id":"resp_test","status":"incomplete","incomplete_details":{"reason":"content_filter"},"output":[]}""",
+            )
+            assertFailsWith<dev.langchain4j.exception.ContentFilteredException> { model.complete(request) }
+            assertEquals("/v1/responses", requests.remove().first)
+            assertTrue(requests.isEmpty())
+
+            responseOverride.set("""{"id":"resp_test","status":"failed","error":{"message":"Provider failed"},"output":[]}""")
+            val failure = assertFailsWith<IllegalStateException> { model.complete(request) }
+            assertEquals("Provider failed", failure.message)
             assertEquals("/v1/responses", requests.remove().first)
             assertTrue(requests.isEmpty())
 

@@ -302,9 +302,11 @@ class PipelineTest {
                 )
             assertEquals(listOf("E:0"), result.meta["seed_nodes"])
             val baseline = MiniLmEmbedding.encode("Aspirin lowers inflammation.")
-            val batch = MiniLmEmbedding.encodeAll(listOf("", "Aspirin lowers inflammation."))
+            val batch = MiniLmEmbedding.encodeAll(listOf("", "\u0000", "Aspirin lowers inflammation."))
             assertEquals(384, baseline.size)
             assertTrue(batch.first().all { it == 0.0 })
+            assertTrue(MiniLmEmbedding.encode("\u0000").contentEquals(batch[1]))
+            assertTrue(batch[1].all { it == 0.0 })
             assertTrue(cosine(baseline, batch.last()) > 0.99999)
         } finally {
             root.toFile().deleteRecursively()
@@ -314,7 +316,8 @@ class PipelineTest {
     @Test
     fun disabledCausalEdgesCannotSeedTheirEndpoints() {
         val nodes = mutableListOf(Node("C:0", "rain", ""), Node("C:1", "flood", ""))
-        val graph = GraphData(nodes, listOf(Edge("causal:0->1", "C:0", "C:1", "causal", "gate", "forward")), emptyMap())
+        val edge = Edge("causal:0->1", "C:0", "C:1", "causal", "gate", "forward", listOf("unit"))
+        val graph = GraphData(nodes, listOf(edge), mapOf("unit" to "rain"))
         nodes.clear()
         val embedding = HashingEmbedding()
         val vectors = graph.nodes.associate { it.key to embedding.encode(it.title) }
@@ -324,12 +327,27 @@ class PipelineTest {
         assertEquals(listOf("C:0", "C:1"), enabled.nodes)
         assertEquals(listOf("C:0"), disabled.nodes)
         assertTrue(disabled.edges.isEmpty())
+        assertTrue(disabled.units.isEmpty())
         assertEquals(1.0, cosine(doubleArrayOf(1e200), doubleArrayOf(1e200)))
     }
 
     @Test
+    fun upwardEdgeSeedsUseTheAllowedDescription() {
+        val nodes = listOf(Node("C:0", "sky", ""), Node("C:1", "earth", ""))
+        val down = Edge("struct:0->1", "C:0", "C:1", "structural", "community child", "down")
+        val up = Edge("struct:0->1:up", "C:1", "C:0", "structural", "community parent", "up")
+        val graph = GraphData(nodes, listOf(down, up), emptyMap())
+        val embedding = HashingEmbedding()
+        val vectors = nodes.associate { it.key to embedding.encode(it.title) }
+        val seed = SeedOptions(edgeLexicalAlpha = 0.0, edgeMinScore = 0.5)
+        val result = chooseSeeds(graph, "parent", embedding, vectors, seed, ExpansionOptions(enableDownward = false))
+        assertEquals(listOf(down.id), result.edges)
+    }
+
+    @Test
     fun unusableResponseDoesNotPoisonExtractionCache() {
-        val root = Files.createTempDirectory("causalrag2-cache-recovery")
+        val directory = Files.createTempDirectory("causalrag2-cache-recovery")
+        val root = directory.resolve("output")
         try {
             val options = IndexOptions(llmReports = false, buildCausal = false)
             kotlin.test.assertFails {
@@ -343,9 +361,27 @@ class PipelineTest {
                     Completion("""("entity"<|>Aspirin<|>concept<|>A medication)<|COMPLETE|>""")
                 },
             )
+            val lock = root.resolve(".causalrag2.lock")
+            Files.delete(lock)
             assertTrue(loadGraph(root).nodes.any { it.title == "Aspirin" })
+            assertTrue(Files.isRegularFile(lock))
+            assertTrue(loadGraph(root.resolve("output")).nodes.any { it.title == "Aspirin" })
+            assertFalse(Files.exists(directory.resolve(".causalrag2.lock")))
+            val mixedOptions = options.copy(chunkSize = 30, chunkOverlap = 0)
+            val mixedClient =
+                LanguageModel { request ->
+                    if ("Ibuprofen" in request.prompt) {
+                        Completion("""("entity"<|>Ibuprofen<|>concept<|>A medication)<|COMPLETE|>""")
+                    } else {
+                        Completion("Request declined.")
+                    }
+                }
+            kotlin.test.assertFails {
+                buildGraph("Ibuprofen relieves pain. Extraction should fail here.", root, mixedOptions, mixedClient)
+            }
+            assertEquals(listOf("Aspirin"), loadGraph(root).nodes.filter { it.type == "entity" }.map(Node::title))
         } finally {
-            root.toFile().deleteRecursively()
+            directory.toFile().deleteRecursively()
         }
     }
 

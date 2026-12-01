@@ -1,6 +1,7 @@
 package causalrag2
 
 import tools.jackson.databind.node.ObjectNode
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -85,6 +86,7 @@ private fun readTables(output: Path): Map<String, List<ObjectNode>> =
     }
 
 private const val GRAPH_LOCK = ".causalrag2.lock"
+private val outputNames = listOf("output_causal", "output")
 private val graphIoMonitor = Any()
 
 private fun <T> withGraphLock(
@@ -93,34 +95,42 @@ private fun <T> withGraphLock(
     action: () -> T,
 ): T =
     synchronized(graphIoMonitor) {
+        val lockFile = root.resolve(GRAPH_LOCK)
         val options =
             if (readOnly) {
+                try {
+                    Files.createFile(lockFile)
+                } catch (_: FileAlreadyExistsException) {
+                    // Readers and writers use the same lock file from the first load.
+                }
                 arrayOf(java.nio.file.StandardOpenOption.READ)
             } else {
                 arrayOf(java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE)
             }
-        java.nio.channels.FileChannel.open(root.resolve(GRAPH_LOCK), *options).use { channel ->
+        java.nio.channels.FileChannel.open(lockFile, *options).use { channel ->
             channel.lock(0, Long.MAX_VALUE, readOnly).use { action() }
         }
     }
 
 fun loadGraph(graphRoot: Path): GraphData {
+    val root = graphRoot.toAbsolutePath().normalize()
+    val nestedOutputs = outputNames.map(root::resolve)
     val lockRoot =
-        if (graphRoot.fileName?.toString() in setOf("output", "output_causal")) {
-            graphRoot.toAbsolutePath().parent
+        if (root.fileName?.toString() in outputNames &&
+            !Files.exists(root.resolve(GRAPH_LOCK)) &&
+            nestedOutputs.none { Files.isDirectory(it) }
+        ) {
+            root.parent
         } else {
-            graphRoot
+            root
         }
-    return if (lockRoot != null && Files.isRegularFile(lockRoot.resolve(GRAPH_LOCK))) {
-        withGraphLock(lockRoot, readOnly = true) { loadGraphSnapshot(graphRoot) }
-    } else {
-        loadGraphSnapshot(graphRoot)
-    }
+    check(Files.isDirectory(root) || Files.isDirectory(lockRoot)) { "No graph artifacts found under $graphRoot" }
+    return withGraphLock(lockRoot, readOnly = true) { loadGraphSnapshot(root) }
 }
 
 private fun loadGraphSnapshot(graphRoot: Path): GraphData {
     val output =
-        listOf(graphRoot.resolve("output_causal"), graphRoot.resolve("output"), graphRoot)
+        (outputNames.map(graphRoot::resolve) + listOf(graphRoot))
             .firstOrNull { Files.isRegularFile(it.resolve("communities.parquet")) }
             ?: error("No graph artifacts found under $graphRoot")
     val tables = readTables(output)
