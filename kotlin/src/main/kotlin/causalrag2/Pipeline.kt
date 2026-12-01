@@ -455,19 +455,26 @@ private fun buildContexts(
             .filterValues { it > 0.0 && it >= minScore }
             .entries
             .sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key })
-            .map { (id, score) ->
-                ContextItem("text_unit", id, snippet(graph.textUnits.getValue(id), question, config.maxTextUnitChars), score)
-            }
+    val textItemsById = mutableMapOf<String, ContextItem>()
 
     fun textItems(limit: Int): List<ContextItem> {
         if (limit == 0) return emptyList()
-        if (limit < 0) return scored
-        val matched = linkedSetOf<ContextItem>()
-        for (token in queryWords.sortedByDescending(String::length)) {
-            if (matched.size >= limit) break
-            scored.firstOrNull { it !in matched && token in hits.getValue(it.originalId) }?.let(matched::add)
+        val selected =
+            if (limit < 0) {
+                scored
+            } else {
+                val matched = linkedSetOf<Map.Entry<String, Double>>()
+                for (token in queryWords.sortedByDescending(String::length)) {
+                    if (matched.size >= limit) break
+                    scored.firstOrNull { it !in matched && token in hits.getValue(it.key) }?.let(matched::add)
+                }
+                (matched.toList() + scored.filterNot { it in matched }).take(limit)
+            }
+        return selected.map { (id, score) ->
+            textItemsById.getOrPut(id) {
+                ContextItem("text_unit", id, snippet(graph.textUnits.getValue(id), question, config.maxTextUnitChars), score)
+            }
         }
-        return (matched.toList() + scored.filterNot { it in matched }).take(limit)
     }
 
     val textLimit = if (config.includeTextUnits) config.textUnitsTopK else 0

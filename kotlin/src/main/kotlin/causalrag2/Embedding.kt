@@ -47,14 +47,25 @@ object MiniLmEmbedding : EmbeddingModel {
         override fun knownDimension(): Int = DIMENSION
     }
 
-    override fun encode(text: String): DoubleArray = if (text.isBlank()) DoubleArray(DIMENSION) else model.embed(text).content().toDoubles()
+    override fun encode(text: String): DoubleArray =
+        if (hasContent(text)) model.embed(text).content().toDoubles() else DoubleArray(DIMENSION)
 
     override fun encodeAll(texts: List<String>): List<DoubleArray> {
-        val segments = texts.filter(String::isNotBlank).map(TextSegment::from)
+        val hasContent = texts.map(::hasContent)
+        val segments = texts.filterIndexed { index, _ -> hasContent[index] }.map(TextSegment::from)
         if (segments.isEmpty()) return texts.map { DoubleArray(DIMENSION) }
         val encoded = model.embedAll(segments).content().iterator()
-        return texts.map { if (it.isBlank()) DoubleArray(DIMENSION) else encoded.next().toDoubles() }
+        return hasContent.map { if (it) encoded.next().toDoubles() else DoubleArray(DIMENSION) }
     }
+
+    // BertNormalizer discards control, format, and replacement characters.
+    private fun hasContent(text: String): Boolean =
+        text.codePoints().anyMatch {
+            !Character.isWhitespace(it) && !Character.isSpaceChar(it) && it != 0xFFFD &&
+                Character.getType(it) !in discardedCharacterTypes
+        }
+
+    private val discardedCharacterTypes = setOf(Character.CONTROL.toInt(), Character.FORMAT.toInt())
 
     private fun Embedding.toDoubles(): DoubleArray {
         val values = vector()

@@ -66,7 +66,9 @@ fun buildGraph(
                     } else {
                         client.complete(CompletionRequest(input, temperature = null)).text
                     }
-                parseExtraction(response, id)
+                val extraction = parseExtraction(response, id)
+                check(isExtraction(response, extraction.first)) { "Invalid extraction for chunk $id" }
+                extraction
             }
         val mentions = extracted.flatMap { it.first }
         val rawRelationships = extracted.flatMap { it.second }
@@ -129,8 +131,15 @@ private fun readDocuments(source: Any): List<String> =
                                             .get(field)
                                             ?.takeUnless {
                                                 it.isNull || (it.isBoolean && !it.booleanValue()) ||
-                                                    (it.isNumber && it.doubleValue() == 0.0)
-                                            }?.let { row.string(field).takeIf(String::isNotEmpty) }
+                                                    (it.isNumber && it.decimalValue().signum() == 0) ||
+                                                    ((it.isArray || it.isObject) && it.isEmpty)
+                                            }?.let { value ->
+                                                when {
+                                                    value.isArray || value.isObject -> value.toString()
+                                                    value.isBoolean -> "True"
+                                                    else -> row.string(field)
+                                                }.takeIf(String::isNotEmpty)
+                                            }
                                     }.orEmpty()
                             }.filter(String::isNotBlank)
                             .toList()
@@ -223,8 +232,10 @@ private fun cachedExtraction(
     return response
 }
 
-private fun isExtraction(text: String): Boolean =
-    text.trim() == "<|COMPLETE|>" || parseExtraction(text, "").first.any { nameKey(it.name).isNotEmpty() }
+private fun isExtraction(
+    text: String,
+    mentions: List<Mention> = parseExtraction(text, "").first,
+): Boolean = text.trim() == "<|COMPLETE|>" || mentions.any { nameKey(it.name).isNotEmpty() }
 
 private data class Mention(
     val name: String,

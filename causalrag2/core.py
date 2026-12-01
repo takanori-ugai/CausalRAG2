@@ -1742,6 +1742,12 @@ def run_single(
     usage = {}
     define_error = ""
     try:
+        if causal_prompt_max_tokens and causal_prompt_max_tokens > 0:
+            prompt_tokens = estimate_tokens(causal_prompt)
+            if prompt_tokens > causal_prompt_max_tokens:
+                raise ValueError(
+                    f"Causal rerank prompt exceeds token budget ({prompt_tokens} > {causal_prompt_max_tokens})"
+                )
         causal_response, usage = _openai_generate(
             system_prompt="You are a careful analyst.",
             user_prompt=causal_prompt,

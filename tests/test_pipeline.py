@@ -115,7 +115,11 @@ def test_pipeline() -> None:
                      "community_reports", "community_causal"]:
             assert (out / f"{name}.parquet").exists(), f"missing {name}.parquet"
 
-        result = run_single({"question": "What reduces inflammation?"}, str(root))
+        question = {"question": "What reduces inflammation?"}
+        result = run_single(question, str(root))
+        budgeted = run_single(question, str(root), causal_prompt_max_tokens=1)
+        assert "exceeds token budget" in budgeted["meta"]["llm_define_error"]
+        assert budgeted["answer"].strip()
 
     assert isinstance(result, dict), type(result)
     assert result.get("answer", "").strip(), result
