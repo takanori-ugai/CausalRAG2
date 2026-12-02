@@ -58,14 +58,21 @@ object MiniLmEmbedding : EmbeddingModel {
         return hasContent.map { if (it) encoded.next().toDoubles() else DoubleArray(DIMENSION) }
     }
 
-    // BertNormalizer discards control, format, and replacement characters.
+    // MiniLM's BertNormalizer cleans control characters and strips non-spacing accents after decomposition.
     private fun hasContent(text: String): Boolean =
-        text.codePoints().anyMatch {
+        Normalizer.normalize(text, Normalizer.Form.NFD).codePoints().anyMatch {
             !Character.isWhitespace(it) && !Character.isSpaceChar(it) && it != 0xFFFD &&
                 Character.getType(it) !in discardedCharacterTypes
         }
 
-    private val discardedCharacterTypes = setOf(Character.CONTROL.toInt(), Character.FORMAT.toInt())
+    private val discardedCharacterTypes =
+        setOf(
+            Character.CONTROL.toInt(),
+            Character.FORMAT.toInt(),
+            Character.PRIVATE_USE.toInt(),
+            Character.SURROGATE.toInt(),
+            Character.NON_SPACING_MARK.toInt(),
+        )
 
     private fun Embedding.toDoubles(): DoubleArray {
         val values = vector()

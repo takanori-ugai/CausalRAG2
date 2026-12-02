@@ -1,6 +1,9 @@
 package causalrag2
 
+import org.junit.Assume.assumeFalse
+import org.junit.Assume.assumeTrue
 import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.Executors
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -302,11 +305,13 @@ class PipelineTest {
                 )
             assertEquals(listOf("E:0"), result.meta["seed_nodes"])
             val baseline = MiniLmEmbedding.encode("Aspirin lowers inflammation.")
-            val batch = MiniLmEmbedding.encodeAll(listOf("", "\u0000", "Aspirin lowers inflammation."))
+            val emptyInputs = listOf("", "\u0000", "\u0301", "\uE000", " \u0301\uE000 ")
+            val batch = MiniLmEmbedding.encodeAll(emptyInputs + "Aspirin lowers inflammation.")
             assertEquals(384, baseline.size)
-            assertTrue(batch.first().all { it == 0.0 })
-            assertTrue(MiniLmEmbedding.encode("\u0000").contentEquals(batch[1]))
-            assertTrue(batch[1].all { it == 0.0 })
+            emptyInputs.forEachIndexed { index, input ->
+                assertTrue(DoubleArray(384).contentEquals(batch[index]))
+                assertTrue(batch[index].contentEquals(MiniLmEmbedding.encode(input)))
+            }
             assertTrue(cosine(baseline, batch.last()) > 0.99999)
         } finally {
             root.toFile().deleteRecursively()
@@ -353,6 +358,9 @@ class PipelineTest {
             kotlin.test.assertFails {
                 buildGraph("Aspirin reduces inflammation.", root, options, LanguageModel { Completion("Request declined.") })
             }
+            val lock = root.resolve(".causalrag2.lock")
+            kotlin.test.assertFailsWith<IllegalStateException> { loadGraph(root) }
+            assertTrue(Files.isRegularFile(lock))
             buildGraph(
                 "Aspirin reduces inflammation.",
                 root,
@@ -361,7 +369,6 @@ class PipelineTest {
                     Completion("""("entity"<|>Aspirin<|>concept<|>A medication)<|COMPLETE|>""")
                 },
             )
-            val lock = root.resolve(".causalrag2.lock")
             Files.delete(lock)
             assertTrue(loadGraph(root).nodes.any { it.title == "Aspirin" })
             assertTrue(Files.isRegularFile(lock))
@@ -382,6 +389,60 @@ class PipelineTest {
             assertEquals(listOf("Aspirin"), loadGraph(root).nodes.filter { it.type == "entity" }.map(Node::title))
         } finally {
             directory.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun loadsGraphFromDirectoryThatCannotCreateLockFile() {
+        val root = Files.createTempDirectory("causalrag2-read-only-graph")
+        try {
+            assumeTrue(Files.getFileStore(root).supportsFileAttributeView("posix"))
+            buildGraph(
+                "Aspirin reduces inflammation.",
+                root,
+                IndexOptions(llmReports = false, buildCausal = false, cache = false),
+                LanguageModel { Completion("""("entity"<|>Aspirin<|>concept<|>A medication)<|COMPLETE|>""") },
+                embedding = null,
+            )
+            val lock = root.resolve(".causalrag2.lock")
+            Files.delete(lock)
+            val permissions = Files.getPosixFilePermissions(root)
+            try {
+                Files.setPosixFilePermissions(root, PosixFilePermissions.fromString("r-x------"))
+                assumeFalse(Files.isWritable(root))
+                assertTrue(loadGraph(root).nodes.any { it.title == "Aspirin" })
+                assertTrue(loadGraph(root.resolve("output")).nodes.any { it.title == "Aspirin" })
+                assertFalse(Files.exists(lock))
+            } finally {
+                Files.setPosixFilePermissions(root, permissions)
+            }
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun extractionFailureSkipsRemainingChunks() {
+        val root = Files.createTempDirectory("causalrag2-extraction-failure")
+        try {
+            var requests = 0
+            val failure =
+                kotlin.test.assertFailsWith<java.util.concurrent.ExecutionException> {
+                    buildGraph(
+                        listOf("First document", "Second document", "Third document"),
+                        root,
+                        IndexOptions(llmReports = false, buildCausal = false, maxWorkers = 1, cache = false),
+                        LanguageModel {
+                            requests++
+                            Completion("Request declined.")
+                        },
+                        embedding = null,
+                    )
+                }
+            assertEquals("Invalid extraction for chunk 0", failure.cause?.message)
+            assertEquals(1, requests)
+        } finally {
+            root.toFile().deleteRecursively()
         }
     }
 

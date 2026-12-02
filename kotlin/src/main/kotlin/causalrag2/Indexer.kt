@@ -11,7 +11,9 @@ import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.HexFormat
 import java.util.Random
+import java.util.concurrent.Callable
 import java.util.concurrent.ExecutorService
+import java.util.concurrent.atomic.AtomicInteger
 
 data class IndexOptions(
     val model: String = DEFAULT_OPENAI_MODEL,
@@ -50,7 +52,7 @@ fun buildGraph(
     log("[index] ${documents.size} document(s) -> ${chunks.size} chunk(s)")
     java.util.concurrent.Executors.newFixedThreadPool(options.maxWorkers).use { pool ->
         val extracted =
-            pool.map(units.entries.toList()) { (id, text) ->
+            pool.mapUntilFailure(units.entries.toList(), options.maxWorkers) { (id, text) ->
                 val input =
                     prompt(
                         "ie_extraction_prompt",
@@ -622,4 +624,31 @@ internal fun buildGates(
 private fun <T, R> ExecutorService.map(
     items: List<T>,
     operation: (T) -> R,
-): List<R> = invokeAll(items.map { item -> java.util.concurrent.Callable { operation(item) } }).map { it.get() }
+): List<R> = invokeAll(items.map { item -> Callable { operation(item) } }).map { it.get() }
+
+private fun <T, R : Any> ExecutorService.mapUntilFailure(
+    items: List<T>,
+    maxWorkers: Int,
+    operation: (T) -> R,
+): List<R> {
+    val next = AtomicInteger()
+    val results = MutableList<R?>(items.size) { null }
+    val workers =
+        List(minOf(maxWorkers, items.size)) {
+            Callable {
+                try {
+                    while (true) {
+                        val index = next.getAndIncrement()
+                        if (index >= items.size) break
+                        results[index] = operation(items[index])
+                    }
+                } catch (failure: Throwable) {
+                    // Stop assigning work while allowing other workers to finish their current item.
+                    next.set(items.size)
+                    throw failure
+                }
+            }
+        }
+    invokeAll(workers).forEach { it.get() }
+    return results.map { checkNotNull(it) }
+}
