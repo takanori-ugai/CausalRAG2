@@ -16,6 +16,7 @@ import re
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -53,15 +54,24 @@ class _Resp:
 
 
 class _Responses:
+    def __init__(self, requests: list[str]) -> None:
+        self.requests = requests
+
     def create(self, **kwargs):
         prompt = kwargs.get("input", "")
+        self.requests.append(prompt.split("\n", 1)[0])
         if "precise" in prompt:  # causal reranker expects JSON
             return _Resp('{"precise": ["C1"], "p_answer": "A draft answer."}')
         return _Resp("Aspirin reduces inflammation, which causes pain.")  # final answer
 
 
 class _Completions:
+    def __init__(self, requests: list[str]) -> None:
+        self.requests = requests
+
     def create(self, **kwargs):
+        self.requests.append(kwargs["messages"][0]["content"])
+
         class _Msg:
             content = "Aspirin reduces inflammation, which causes pain."
             refusal = ""
@@ -77,9 +87,9 @@ class _Completions:
 
 
 class FakeOpenAI:
-    def __init__(self, **kwargs) -> None:
-        self.responses = _Responses()
-        self.chat = type("C", (), {"completions": _Completions()})()
+    def __init__(self, requests: list[str], **kwargs) -> None:
+        self.responses = _Responses(requests)
+        self.chat = type("C", (), {"completions": _Completions(requests)})()
 
 
 def test_pipeline() -> None:
@@ -87,9 +97,9 @@ def test_pipeline() -> None:
     # or API key needed). A real run uses the genuine openai client instead.
     import types
 
+    requests: list[str] = []
     fake_openai = types.ModuleType("openai")
-    fake_openai.OpenAI = FakeOpenAI
-    sys.modules["openai"] = fake_openai
+    fake_openai.OpenAI = lambda **kwargs: FakeOpenAI(requests, **kwargs)
 
     from causalrag2 import build_graph, run_single
 
@@ -116,8 +126,14 @@ def test_pipeline() -> None:
             assert (out / f"{name}.parquet").exists(), f"missing {name}.parquet"
 
         question = {"question": "What reduces inflammation?"}
-        result = run_single(question, str(root))
-        budgeted = run_single(question, str(root), causal_prompt_max_tokens=1)
+        with patch.dict(sys.modules, {"openai": fake_openai}):
+            result = run_single(question, str(root))
+            assert "llm_define_error" not in result["meta"]
+            assert requests == ["You are a careful analyst.", "You are a helpful assistant."]
+            requests.clear()
+
+            budgeted = run_single(question, str(root), causal_prompt_max_tokens=1)
+            assert requests == ["You are a helpful assistant."]
         assert "exceeds token budget" in budgeted["meta"]["llm_define_error"]
         assert budgeted["answer"].strip()
 

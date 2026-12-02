@@ -1,10 +1,13 @@
 package causalrag2
 
 import tools.jackson.databind.node.ObjectNode
+import java.nio.file.AccessDeniedException
 import java.nio.file.FileAlreadyExistsException
+import java.nio.file.FileSystemException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.nio.file.ReadOnlyFileSystemException
 import java.nio.file.StandardCopyOption
 import java.sql.DriverManager
 
@@ -102,6 +105,15 @@ private fun <T> withGraphLock(
                     Files.createFile(lockFile)
                 } catch (_: FileAlreadyExistsException) {
                     // Readers and writers use the same lock file from the first load.
+                } catch (e: FileSystemException) {
+                    if (Files.notExists(lockFile, NOFOLLOW_LINKS)) {
+                        if (e is AccessDeniedException || Files.getFileStore(root).isReadOnly) return@synchronized action()
+                        throw e
+                    }
+                    if (!Files.exists(lockFile, NOFOLLOW_LINKS)) throw e
+                } catch (e: ReadOnlyFileSystemException) {
+                    if (Files.notExists(lockFile, NOFOLLOW_LINKS)) return@synchronized action()
+                    throw e
                 }
                 arrayOf(java.nio.file.StandardOpenOption.READ)
             } else {
@@ -118,7 +130,8 @@ fun loadGraph(graphRoot: Path): GraphData {
     val lockRoot =
         if (root.fileName?.toString() in outputNames &&
             !Files.exists(root.resolve(GRAPH_LOCK)) &&
-            nestedOutputs.none { Files.isDirectory(it) }
+            nestedOutputs.none { Files.isDirectory(it) } &&
+            (Files.isRegularFile(root.resolve("communities.parquet")) || Files.notExists(root))
         ) {
             root.parent
         } else {
