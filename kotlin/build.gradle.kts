@@ -25,7 +25,7 @@ kotlin { jvmToolchain(21) }
 application { mainClass.set("causalrag2.CliKt") }
 
 ktlint {
-    version.set("1.8.0")
+    version.set("2.0.0")
 }
 
 tasks.jacocoTestReport {
