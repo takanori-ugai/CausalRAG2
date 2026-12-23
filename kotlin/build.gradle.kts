@@ -11,7 +11,7 @@ version = "0.1.0"
 repositories { mavenCentral() }
 
 dependencies {
-    implementation("tools.jackson.module:jackson-module-kotlin:3.3.0")
+    implementation("tools.jackson.module:jackson-module-kotlin:3.3.1")
     implementation("com.knuddels:jtokkit:1.1.0")
     implementation("dev.langchain4j:langchain4j-open-ai:1.25.0")
     implementation("dev.langchain4j:langchain4j-embeddings-all-minilm-l6-v2:1.25.0-beta35")
